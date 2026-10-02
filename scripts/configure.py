@@ -183,9 +183,17 @@ _os_deps: Dict[str, Dict[str, Any]] = {
             'from': 'config/99-udisks2.rules',
             'to': '/etc/udev/rules.d/99-udisks2.rules',
             'sudo': 'true',
+          },
+          {
+            # Re-checks bluetooth/RTL-SDR hardware availability on any USB hotplug - see
+            # amplipi/asgi.py's SIGUSR1 handler and amplipi/ctrl.py's refresh_hw_streams().
+            'from': 'config/95-amplipi-usb-hotplug.rules',
+            'to': '/etc/udev/rules.d/95-amplipi-usb-hotplug.rules',
+            'sudo': 'true',
           }
         ],
         'script': [
+            'sudo udevadm control --reload-rules',
             'sudo cp scripts/services/udiskie.service /etc/systemd/system',
             'sudo chmod 444 /etc/systemd/system/udiskie.service',
             'sudo systemctl enable udiskie.service',
@@ -1130,6 +1138,9 @@ WorkingDirectory={directory}
 Environment=XDG_RUNTIME_DIR=/run/user/{uid}
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus
 ExecStart=/usr/bin/authbind --deep {directory}/venv/bin/python -m uvicorn --host 0.0.0.0 --port 80 amplipi.asgi:application
+# `systemctl reload` -> SIGUSR1 -> amplipi.asgi's handler, re-checks bluetooth/RTL-SDR hardware
+# availability without a full restart - see config/95-amplipi-usb-hotplug.rules.
+ExecReload=/bin/kill -USR1 $MAINPID
 Restart=always
 
 [Install]

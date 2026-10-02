@@ -22,6 +22,7 @@ This initializes the webapplication found in app.py.
 """
 
 import os
+import signal
 from multiprocessing import Process, Event
 import uvicorn
 import amplipi.app
@@ -48,6 +49,18 @@ def on_shutdown():
   """ Notify the zeroconf advertisement to shutdown"""
   zc_event.set()
   zc_reg.join()
+
+
+def _on_usb_hotplug(_signum, _frame):
+  """ SIGUSR1 handler - re-detect optional USB hardware (bluetooth/RTL-SDR dongles) without a full
+  restart. Triggered by a udev rule on any USB add/remove (`systemctl reload amplipi.service`,
+  which this unit's ExecReload= maps to this signal - see scripts/configure.py's _web_service). """
+  ctrl = amplipi.app.get_ctrl()
+  ctrl.refresh_hw_streams()
+  ctrl.sync_stream_info()
+
+
+signal.signal(signal.SIGUSR1, _on_usb_hotplug)
 
 
 if __name__ == '__main__':
