@@ -188,3 +188,7 @@ docs/manual/_markdown_manual
 
 # Status File
 display-status.txt
+
+# Generated disk images (progenitor, golden slots, partition base, etc.)
+*.img
+*.img.xz

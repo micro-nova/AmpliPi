@@ -6,7 +6,7 @@ Type: FULL
 * System
   * Added `/data`: a new partition shared between both A/B slots that stores configs, logs, and other per-unit state so it survives slot swaps and full image reflashes
   * Upgrade from 32 bit raspbian Bookworm Desktop to 64 bit raspbian Trixie Lite
-  * Update our spotify provider `go-librespot` to `0.10.0`
+  * Update our spotify provider `go-librespot` to `0.10.5`
   * Upgrade from `Lyrion Music Server 9.0.3` to `9.1.1`
   * Switched the loopback playback devices from dmix to plugging directly to hardware, fixing a kernel 6.x incompatibility that could prevent them from opening
   * Fixed a Spotify Connect configuration issue affecting ALSA output
