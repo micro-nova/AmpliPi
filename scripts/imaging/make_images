@@ -28,36 +28,6 @@ def ssh_control_opts(via: str) -> list:
   return ['-o', f'ControlPath={ssh_control_path(via)}', '-o', 'ControlMaster=auto', '-o', 'ControlPersist=60']
 
 
-PREP_COMMANDS = [
-  # Remove orphaned packages and cached .deb downloads
-  (['sudo', 'apt-get', 'autoremove', '--purge', '-y'], True),
-  (['sudo', 'apt-get', 'clean'], True),
-  # apt package index — stale in the image anyway; re-fetched on next apt-get update
-  (['sudo', 'rm', '-rf', '/var/lib/apt/lists/*'], False),
-  # Journals
-  (['sudo', 'journalctl', '--rotate'], False),
-  (['sudo', 'journalctl', '--vacuum-size=1M'], False),
-  # Rotated and archived log files outside journald
-  (['sudo', 'bash', '-c', 'find /var/log -type f \\( -name "*.log" -o -name "*.log.*" \\) -delete 2>/dev/null; true'], False),
-  # Temp files and crash dumps
-  (['sudo', 'bash', '-c', 'rm -rf /tmp/* /var/tmp/*'], False),
-  (['sudo', 'rm', '-rf', '/var/lib/systemd/coredump/*'], False),
-  # Python bytecode — rebuilt on first import
-  (['sudo', 'bash', '-c', 'find /home/pi/amplipi-dev/venv -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null; true'], False),
-  # User and root caches (pip downloads, thumbnails, etc.)
-  (['sudo', 'bash', '-c', 'rm -rf /home/pi/.cache/* /root/.cache/* 2>/dev/null; true'], False),
-]
-
-
-def prep_device(via: str = None):
-  print('Preparing device for imaging...')
-  for cmd, check in PREP_COMMANDS:
-    if via:
-      subprocess.run(['ssh', *ssh_control_opts(via), via, shlex.join(cmd)], check=check)
-    else:
-      subprocess.run(cmd, check=check)
-
-
 def unmount_if_mounted(device: str, via: str = None):
   """ If you plug in another USB device while a pi is plugged in but not mounted, your computer will
   scan for other USB devices and automount the pi when it shouldn't be mounted. Call unmount_if_mounted
@@ -82,6 +52,68 @@ def e2fsck_device(device: str, via: str = None):
   result = subprocess.run(['ssh', *ssh_control_opts(via), via, ' '.join(cmd)] if via else cmd)
   if result.returncode not in (0, 1):
     raise RuntimeError(f'e2fsck exited {result.returncode} on {device}')
+
+
+SCRUB_SLOT_MODULE = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'modules', 'scrub_slot.sh')
+
+# $1 = root device, $2 = backup dir on the host doing the mount (never inside the captured partition)
+MOUNT_ROOT = r'''
+set -e
+mnt=$(mktemp -d)
+mount "$1" "$mnt"
+trap 'umount "$mnt"; rmdir "$mnt"' EXIT
+'''
+
+
+def slot_script(call: str) -> str:
+  """ Shared scrub module + mount wrapper + call, as one script to run on the host doing the mount. """
+  with open(SCRUB_SLOT_MODULE, encoding='utf-8') as f:
+    return f.read() + MOUNT_ROOT + call + '\n'
+
+
+def run_as_root(cmd: list, via: str = None) -> str:
+  full = ['ssh', *ssh_control_opts(via), via, shlex.join(['sudo', *cmd])] if via else ['sudo', *cmd]
+  return subprocess.run(full, check=True, capture_output=True, text=True).stdout
+
+
+def scrub_identity(device: str, via: str = None) -> str:
+  """Strip per-unit identity (modules/scrub_slot.sh) so published images carry none of the build
+  unit's; the updater carries each unit's own credentials forward at flash time. Returns the backup
+  dir restore_identity needs to put the source slot back as it was."""
+  print(f'Scrubbing per-unit identity from {device}...')
+  unmount_if_mounted(device, via)
+  backup_dir = run_as_root(['mktemp', '-d'], via).strip()
+  try:
+    run_as_root(['bash', '-c', slot_script('scrub_slot "$mnt" "$2"'), '_', device, backup_dir], via)
+  except subprocess.CalledProcessError:
+    restore_identity(device, backup_dir, via)
+    raise
+  return backup_dir
+
+
+def restore_identity(device: str, backup_dir: str, via: str = None):
+  print(f'Restoring per-unit identity on {device}...')
+  unmount_if_mounted(device, via)
+  try:
+    run_as_root(['bash', '-c', slot_script('restore_slot "$mnt" "$2"\nrm -rf "$2"'), '_', device, backup_dir], via)
+  except subprocess.CalledProcessError:
+    where = f' on {via}' if via else ''
+    print(f'Error: failed to restore identity on {device} - originals are in {backup_dir}{where}', file=sys.stderr)
+    raise
+
+
+def zero_free_space(device: str, via: str = None):
+  """ Zero the filesystem's free blocks so space freed before capture (deleted caches, scrubbed
+  files) compresses away - a golden image is captured at full partition size, not shrunk. """
+  unmount_if_mounted(device, via)
+  if via:
+    print(f'Zeroing free space on {device}...')
+    run_as_root(['bash', '-c', 'command -v zerofree >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y zerofree >/dev/null; zerofree "$1"', '_', device], via)
+  elif subprocess.run(['which', 'zerofree'], capture_output=True).returncode == 0:
+    print(f'Zeroing free space on {device}...')
+    run_as_root(['zerofree', device])
+  else:
+    print('Warning: zerofree not installed here - skipping, so the image will be larger (apt install zerofree)', file=sys.stderr)
 
 
 def capture_partition(device: str, output: str, via: str = None):
@@ -162,8 +194,13 @@ def main():
   out_dir = os.path.abspath(args.output_dir)
   os.makedirs(out_dir, exist_ok=True)
 
-  e2fsck_device(root, via=args.via)
-  capture_partition(root, os.path.join(out_dir, 'root.img.xz'), via=args.via)
+  backup_dir = scrub_identity(root, via=args.via)
+  try:
+    e2fsck_device(root, via=args.via)
+    zero_free_space(root, via=args.via)
+    capture_partition(root, os.path.join(out_dir, 'root.img.xz'), via=args.via)
+  finally:
+    restore_identity(root, backup_dir, via=args.via)
 
   if boot:
     capture_partition(boot, os.path.join(out_dir, 'boot.img.xz'), via=args.via)

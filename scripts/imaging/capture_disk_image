@@ -63,6 +63,8 @@ fi
 source "$script_dir/modules/rpiboot_connect.sh"
 # shellcheck source=modules/shrink_root.sh
 source "$script_dir/modules/shrink_root.sh"
+# shellcheck source=modules/scrub_slot.sh
+source "$script_dir/modules/scrub_slot.sh"
 rpiboot_connect
 # $diskpath is set by rpiboot_connect above.
 
@@ -114,40 +116,23 @@ else
   [[ "$confirm" == "yes" ]] || { echo "Aborted."; exit 1; }
 fi
 
-# ---- Step 2b: scrub per-unit credentials from every populated slot before capture - anything
-# left here gets baked into every unit flashed from this image.
-#   - pi account password: lock the /etc/shadow hash by prefixing it with '!' (same effect as
-#     `passwd -l`) rather than clearing it - chpasswd overwrites this field wholesale when the
-#     real first-boot password gets set, so this is only a lock until then, not a permanent one.
-#   - authorized_keys: removed outright - nothing regenerates or revokes this on a real first
-#     boot, so leaving it would mean permanent passwordless SSH access for whoever holds that key.
-#   - support-tunnel device db + WireGuard configs: same idea as the older scripts/imaging/cleanup
-#     tool already did for one-off customer units - if a support tunnel was ever activated on this
-#     reference unit before capture, its real WireGuard private key and device registration would
-#     otherwise get baked in and shared by every unit ever flashed from this image.
-#   - persisted journal (/var/log/journal): same "baked into every unit flashed from this image"
-#     problem as the credentials above. Removing the directory outright, not just its contents,
-#     also restores the normal Storage=auto shipped default (volatile-only) instead of leaving
-#     persistence on for every future unit from this image.
+# ---- Step 2b: scrub per-unit identity from every populated slot before capture - anything
+# left here gets baked into every unit flashed from this image (list in modules/scrub_slot.sh).
 scrub_slot_identity() {
   local part="$1"
   local mnt2
   mnt2=$(mktemp -d)
   retry_on_partition sudo mount "$part" "$mnt2" || { echo "Error: couldn't mount $part after retries"; exit 1; }
-  sudo sed -i '/^pi:!/!s/^pi:\([^:]*\):/pi:!\1:/' "$mnt2/etc/shadow"
-  sudo rm -f "$mnt2/home/pi/.ssh/authorized_keys"
-  sudo rm -f "$mnt2/var/lib/support_tunnel/device.db"
-  sudo rm -f "$mnt2"/etc/wireguard/*
-  sudo rm -rf "$mnt2/var/log/journal"
+  scrub_slot "$mnt2"
   sudo umount "$mnt2"
   rmdir "$mnt2"
 }
 if $root_a_populated; then
-  echo "Locking pi account password and removing authorized_keys on root-A (p5)..."
+  echo "Scrubbing per-unit identity from root-A (p5)..."
   scrub_slot_identity "${diskpath}-part5"
 fi
 if $root_b_populated; then
-  echo "Locking pi account password and removing authorized_keys on root-B (p6)..."
+  echo "Scrubbing per-unit identity from root-B (p6)..."
   scrub_slot_identity "${diskpath}-part6"
 fi
 

@@ -190,11 +190,12 @@ fi
 
 if ((start_stage <= 4)); then
   # ---- Step 4: scrub the active slot's identity, same idiom capture_disk_image uses ----
-  # Locking (not clearing) the password hash is a safety net for anyone booting this image directly
-  # without make_progenitor, which overwrites it anyway. authorized_keys isn't re-seeded by
-  # anything downstream, so it must be removed here or it carries forward into every future build.
+  # Replacing the hash with a bare '!' locks the account for anyone booting this image directly
+  # without make_progenitor (which overwrites it anyway) and leaves no hash to crack offline.
+  # authorized_keys isn't re-seeded by anything downstream, so it must be removed here or it
+  # carries forward into every future build.
   retry_on_partition sudo mount "${diskpath}-part${active_root_part}" "$mnt" || { echo "Error: couldn't mount ${diskpath}-part${active_root_part} after retries"; exit 1; }
-  sudo sed -i 's/^pi:\([^!][^:]*\):/pi:!\1:/' "$mnt/etc/shadow"
+  sudo sed -i 's/^pi:[^:]*:/pi:!:/' "$mnt/etc/shadow"
   sudo rm -f "$mnt/home/pi/.ssh/authorized_keys"
   sudo umount "$mnt"
 else

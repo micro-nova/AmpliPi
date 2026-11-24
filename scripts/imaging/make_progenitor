@@ -113,6 +113,8 @@ target="${target_override:-pi@${hostname}.local}"
 
 # shellcheck source=modules/slot_switch.sh
 source "$script_dir/modules/slot_switch.sh"
+# shellcheck source=modules/prep_slot.sh
+source "$script_dir/modules/prep_slot.sh"
 # Provides: root_part, boot_part, other_slot, clear_stale_host_key, wait_for_reboot,
 # switch_active_slot - all operating against the $target global set above.
 
@@ -377,6 +379,7 @@ fi
 
 echo ""
 echo "=== Stage 7/7: Wiping the now-stale slot $old_slot, then capturing the disk ==="
+prep_slot
 "$script_dir/build_golden_slot" --remote "$target" --format-only --yes
 
 echo "Power off the Pi and reconnect it via the USB service cable (rpiboot mass-storage mode) now."

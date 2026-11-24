@@ -76,6 +76,8 @@ mkdir -p "$out_dir"
 
 # shellcheck source=modules/slot_switch.sh
 source "$scripts_dir/modules/slot_switch.sh"
+# shellcheck source=modules/prep_slot.sh
+source "$scripts_dir/modules/prep_slot.sh"
 # shellcheck source=modules/ssh_password_shim.sh
 source "$scripts_dir/modules/ssh_password_shim.sh"
 
@@ -177,6 +179,7 @@ for attempt in 1 2; do
   fi
 done
 $deploy_ok || { echo "Error: deploy failed twice in a row - not retrying further."; exit 1; }
+prep_slot
 
 echo "=== 4/5: Switching back to slot $old_slot so slot $new_slot is safely inactive to capture ==="
 switch_active_slot "$(boot_part "$old_slot")" "$(boot_part "$new_slot")"
