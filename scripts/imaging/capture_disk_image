@@ -52,6 +52,13 @@ trap cleanup EXIT
 
 # ---- Step 1: get the Pi's eMMC exposed as a block device over USB ----
 script_dir="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+# Multi-step run that outlasts sudo's credential cache - a later prompt under rpiboot_connect's
+# `timeout` gets stopped invisibly instead of shown, so require root up front.
+if [[ $EUID -ne 0 ]]; then
+  echo "Error: run this from a root shell (sudo -i) - it runs too long for a single sudo prompt." >&2
+  exit 1
+fi
+
 # shellcheck source=modules/rpiboot_connect.sh
 source "$script_dir/modules/rpiboot_connect.sh"
 # shellcheck source=modules/shrink_root.sh

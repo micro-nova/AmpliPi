@@ -18,7 +18,7 @@ cruft from whatever unit the source image came from.
 
   --img FILE.img.xz:    Image to flash first, to give the disk a correct partition table -
                         typically an existing progenitor image. Defaults to
-                        \$HOME/progenitor.img.xz if that file exists; required otherwise.
+                        ~/progenitor.img.xz (the sudo user's home) if that file exists; required otherwise.
   --output-dir, -o DIR: Output directory for partition_base.img.xz (default: current directory)
   --start-stage N:      Skip ahead to stage N (1-7, default: 1) instead of starting from the
                         beginning - for resuming after a hiccup without redoing already-completed
@@ -60,7 +60,9 @@ done
 # Only needed if Stage 1 (the flash) is actually going to run - resuming via --start-stage past it
 # never touches $img_file at all, same reasoning make_progenitor's own --bootstrap-img check uses.
 if ((start_stage <= 1)); then
-  default_img="$HOME/progenitor.img.xz"
+  # Run under sudo -i, $HOME is /root - look in the invoking user's home instead
+  user_home=$(getent passwd "${SUDO_USER:-$USER}" | cut -d: -f6)
+  default_img="$user_home/progenitor.img.xz"
   if [[ -z "$img_file" && -f "$default_img" ]]; then
     img_file="$default_img"
     echo "No --img given - defaulting to $img_file"
@@ -86,6 +88,13 @@ cleanup() {
 trap cleanup EXIT
 
 current_dir="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+# Multi-step run that outlasts sudo's credential cache - a later prompt under rpiboot_connect's
+# `timeout` gets stopped invisibly instead of shown, so require root up front.
+if [[ $EUID -ne 0 ]]; then
+  echo "Error: run this from a root shell (sudo -i) - it runs too long for a single sudo prompt." >&2
+  exit 1
+fi
+
 # shellcheck source=modules/rpiboot_connect.sh
 source "$current_dir/modules/rpiboot_connect.sh"
 # shellcheck source=modules/shrink_root.sh

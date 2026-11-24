@@ -39,6 +39,9 @@ done
 command -v xzcat >/dev/null || { echo "missing dependency: xzcat (part of xz-utils)"; exit 1; }
 
 current_dir="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+# Prompt for sudo now, visibly - a first prompt under rpiboot_connect's `timeout` gets stopped invisibly.
+sudo -v
+
 # shellcheck source=modules/rpiboot_connect.sh
 source "$current_dir/modules/rpiboot_connect.sh"
 # shellcheck source=modules/shrink_root.sh

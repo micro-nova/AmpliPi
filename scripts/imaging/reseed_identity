@@ -29,6 +29,9 @@ done
 $debug && set -x
 
 script_dir="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+# Prompt for sudo now, visibly - a first prompt under rpiboot_connect's `timeout` gets stopped invisibly.
+sudo -v
+
 # shellcheck source=modules/rpiboot_connect.sh
 source "$script_dir/modules/rpiboot_connect.sh"
 rpiboot_connect

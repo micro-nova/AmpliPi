@@ -34,6 +34,9 @@ done
 $debug && set -x
 
 # ---- Step 1: get the Pi's eMMC exposed as a block device over USB ----
+# Prompt for sudo now, visibly - a first prompt under rpiboot_connect's `timeout` gets stopped invisibly.
+sudo -v
+
 # shellcheck source=modules/rpiboot_connect.sh
 source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/modules/rpiboot_connect.sh"
 rpiboot_connect

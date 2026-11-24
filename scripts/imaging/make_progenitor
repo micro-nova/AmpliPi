@@ -32,10 +32,10 @@ deploy AmpliPi, wipe the old slot, capture the disk.
 
   --bootstrap-img FILE.img.xz: Known-good, already-correctly-partitioned baseline image to write
                                onto the target via a single dd. Defaults to
-                               \$HOME/partition_base.img.xz if that file exists (a cruft-free seed,
+                               ~/partition_base.img.xz (the sudo user's home) if that file exists (a cruft-free seed,
                                see scripts/imaging/make_partition_base - preferred, since it avoids
                                each new progenitor implicitly carrying forward whatever the last one
-                               happened to accumulate), else \$HOME/progenitor.img.xz if that
+                               happened to accumulate), else ~/progenitor.img.xz if that
                                exists; required otherwise.
   --hostname NAME:             Hostname for the fresh slot, forwarded to build_golden_slot
                                 (default: amplipi)
@@ -97,8 +97,10 @@ done
 if ((start_stage <= 1)); then
   # This script should be ran with base_partition.img.xz (the output of make_partition_base.sh)
   # A previous progenitor image works as well, it just takes longer to flash that way
-  default_bootstrap_img="$HOME/partition_base.img.xz"
-  [[ -f "$default_bootstrap_img" ]] || default_bootstrap_img="$HOME/progenitor.img.xz"
+  # Run under sudo -i, $HOME is /root - look in the invoking user's home instead
+  user_home=$(getent passwd "${SUDO_USER:-$USER}" | cut -d: -f6)
+  default_bootstrap_img="$user_home/partition_base.img.xz"
+  [[ -f "$default_bootstrap_img" ]] || default_bootstrap_img="$user_home/progenitor.img.xz"
   if [[ -z "$bootstrap_img" && -f "$default_bootstrap_img" ]]; then
     bootstrap_img="$default_bootstrap_img"
     echo "No --bootstrap-img given - defaulting to $bootstrap_img"
@@ -113,6 +115,13 @@ target="${target_override:-pi@${hostname}.local}"
 source "$script_dir/modules/slot_switch.sh"
 # Provides: root_part, boot_part, other_slot, clear_stale_host_key, wait_for_reboot,
 # switch_active_slot - all operating against the $target global set above.
+
+# Multi-step run that outlasts sudo's credential cache - a later prompt under rpiboot_connect's
+# `timeout` gets stopped invisibly instead of shown, so require root up front.
+if [[ $EUID -ne 0 ]]; then
+  echo "Error: run this from a root shell (sudo -i) - it runs too long for a single sudo prompt." >&2
+  exit 1
+fi
 
 # shellcheck source=modules/rpiboot_connect.sh
 source "$script_dir/modules/rpiboot_connect.sh"
