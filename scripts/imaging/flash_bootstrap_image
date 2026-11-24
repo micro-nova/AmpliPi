@@ -44,8 +44,6 @@ sudo -v
 
 # shellcheck source=modules/rpiboot_connect.sh
 source "$current_dir/modules/rpiboot_connect.sh"
-# shellcheck source=modules/shrink_root.sh
-source "$current_dir/modules/shrink_root.sh"
 
 rpiboot_connect
 # $diskpath is set by rpiboot_connect above.
@@ -62,8 +60,11 @@ fi
 # `conv=sparse` skips physically writing any all-zero block the image stream contains, which
 # capture_disk_image/make_partition_base now deliberately fill p5/p6's unused tail with (see
 # modules/shrink_root.sh) - safe with no TRIM/blkdiscard needed at all, since that space becomes
-# the filesystem's own free space the instant it's grown back below, before anything else can read
-# whatever stale bytes actually sit there.
+# the filesystem's own free space the instant the target grows it back on its own first boot
+# (amplipi-grow-root.service), before anything else can read whatever stale bytes actually sit
+# there. Growing is deliberately NOT done here on the flashing machine itself - this needs to work
+# from any machine's e2fsprogs, including older ones that don't understand a filesystem shrunk by
+# a newer one, so the grow is left entirely to the target's own first boot instead.
 #
 # Don't casually change this sequence (dd conv=..., partprobe, explicit double sync + blockdev
 # --flushbufs) without re-validating against real hardware before telling the operator it's safe
@@ -75,17 +76,6 @@ write_elapsed=$(( $(date +%s) - write_start ))
 echo "Write took ${write_elapsed}s ($((write_elapsed / 60))m $((write_elapsed % 60))s)."
 sudo partprobe "$diskpath"
 sleep 2
-
-# Grow each existing root slot's filesystem back out to fill its full fixed partition - a no-op if
-# the image shipped it full-size already (e.g. an unpopulated progenitor slot was never shrunk).
-# Skips a slot with no filesystem at all (e.g. partition_base.img.xz's deliberately-raw inactive
-# slot) rather than erroring - there's nothing to grow there, that's expected, not a failure.
-for part in 5 6; do
-  if [[ -e "${diskpath}-part${part}" ]] && has_ext4_fs "${diskpath}-part${part}"; then
-    echo "Growing root (p${part}) filesystem to fill its full partition..."
-    retry_on_partition grow_root_fs "${diskpath}-part${part}"
-  fi
-done
 
 echo "Flushing all writes to the device before it's safe to disconnect."
 sync

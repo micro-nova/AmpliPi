@@ -15,15 +15,6 @@
 # Requires e2fsck_tolerant() (modules/rpiboot_connect.sh) already sourced by the caller.
 # Not meant to be executed directly - source it.
 
-# A partition_base.img.xz's inactive slot is deliberately left raw/unformatted (make_partition_base
-# wipes it, not mkfs's it) - unlike a progenitor image's unpopulated slot, which is still a real,
-# freshly-formatted-but-empty ext4 filesystem. Callers must check this before growing a slot, since
-# there's nothing to grow on a raw one. `-c /dev/null` forces a live probe, not a stale cache entry
-# from whatever used to be on this partition before the write that just happened.
-has_ext4_fs() {
-  [[ "$(sudo blkid -c /dev/null -o value -s TYPE "$1" 2>/dev/null)" == "ext4" ]]
-}
-
 _disk_kname() { basename "$(readlink -f "$1")"; }
 _part_start_bytes() { echo $(( $(cat "/sys/block/$(_disk_kname "$1")/$(_disk_kname "$1")$2/start") * 512 )); }
 _part_size_bytes()  { echo $(( $(cat "/sys/block/$(_disk_kname "$1")/$(_disk_kname "$1")$2/size") * 512 )); }

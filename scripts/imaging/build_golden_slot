@@ -119,6 +119,8 @@ fi
 
 boot_config_b64=$(base64 -w0 "$amplipi_config_dir/boot_config.txt")
 ssh_seed_service_b64=$(base64 -w0 "$current_dir/../services/amplipi-seed-ssh-host-keys.service")
+grow_root_script_b64=$(base64 -w0 "$current_dir/../services/amplipi-grow-root.sh")
+grow_root_service_b64=$(base64 -w0 "$current_dir/../services/amplipi-grow-root.service")
 
 if $format_only; then
   echo "Formatting boot-$inactive_slot/root-$inactive_slot on $remote_target (leaving them empty)..."
@@ -131,12 +133,12 @@ fi
 # vanish entirely in that join, shifting every argument after it down by one position and
 # leaving the last one ($7, format_only) unset on the remote side. printf %q shell-quotes each
 # argument (an empty string becomes '') so the boundaries survive the round trip intact.
-remote_cmd=$(printf 'bash -s -- %q %q %q %q %q %q %q %q' \
-  "$inactive_boot" "$inactive_root" "$hostname" "$inactive_slot" "$boot_config_b64" "$remote_img_path" "$format_only" "$ssh_seed_service_b64")
+remote_cmd=$(printf 'bash -s -- %q %q %q %q %q %q %q %q %q %q' \
+  "$inactive_boot" "$inactive_root" "$hostname" "$inactive_slot" "$boot_config_b64" "$remote_img_path" "$format_only" "$ssh_seed_service_b64" "$grow_root_script_b64" "$grow_root_service_b64")
 # shellcheck disable=SC2087
 ssh "$remote_target" "$remote_cmd" <<'REMOTE_SCRIPT'
 set -euo pipefail
-BOOT_PART="$1"; ROOT_PART="$2"; HOSTNAME_ARG="$3"; SLOT="$4"; BOOT_CONFIG_B64="$5"; IMG_PATH="$6"; FORMAT_ONLY="$7"; SSH_SEED_SERVICE_B64="$8"
+BOOT_PART="$1"; ROOT_PART="$2"; HOSTNAME_ARG="$3"; SLOT="$4"; BOOT_CONFIG_B64="$5"; IMG_PATH="$6"; FORMAT_ONLY="$7"; SSH_SEED_SERVICE_B64="$8"; GROW_ROOT_SCRIPT_B64="$9"; GROW_ROOT_SERVICE_B64="${10}"
 
 # ssh 'bash -s' is a non-login, non-interactive shell, which typically doesn't get /sbin or
 # /usr/sbin on PATH (unlike an interactive login session) - mkfs.*, losetup, etc. live
@@ -297,6 +299,14 @@ sudo ln -sf /dev/null "$WORKDIR/target-root/etc/systemd/system/regenerate_ssh_ho
 echo "$SSH_SEED_SERVICE_B64" | base64 -d | sudo tee "$WORKDIR/target-root/etc/systemd/system/amplipi-seed-ssh-host-keys.service" >/dev/null
 sudo mkdir -p "$WORKDIR/target-root/etc/systemd/system/multi-user.target.wants"
 sudo ln -sf ../amplipi-seed-ssh-host-keys.service "$WORKDIR/target-root/etc/systemd/system/multi-user.target.wants/amplipi-seed-ssh-host-keys.service"
+
+# Grows the active root partition to full size on every boot (cheap no-op once already full) -
+# needed since the imaging pipeline ships root partitions shrunk to cut flashing time, and the
+# machine doing the flashing can't be relied on to grow them back itself.
+echo "$GROW_ROOT_SCRIPT_B64" | base64 -d | sudo tee "$WORKDIR/target-root/usr/local/bin/amplipi-grow-root.sh" >/dev/null
+sudo chmod +x "$WORKDIR/target-root/usr/local/bin/amplipi-grow-root.sh"
+echo "$GROW_ROOT_SERVICE_B64" | base64 -d | sudo tee "$WORKDIR/target-root/etc/systemd/system/amplipi-grow-root.service" >/dev/null
+sudo ln -sf ../amplipi-grow-root.service "$WORKDIR/target-root/etc/systemd/system/multi-user.target.wants/amplipi-grow-root.service"
 
 # Bluetooth pairing keys persist via a systemd BindPaths= drop-in, not a plain symlink - see
 # scripts/configure.py's 'bluetooth' os_dep for why (bluetooth.service's ProtectSystem=strict +
