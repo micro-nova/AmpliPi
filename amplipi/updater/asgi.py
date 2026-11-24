@@ -1114,6 +1114,24 @@ def _flash_partition_body(tryboot: bool, channel: SSEChannel = flash_channel):
     fstab = re.sub(r'^\S+(\s+/\s)', rf'/dev/mmcblk0p{target_slot.value.root}\1', fstab, flags=re.MULTILINE)
     subprocess.run(['sudo', 'tee', '/data/tmpmnt/etc/fstab'], input=fstab, text=True, check=True)
 
+    # The image carries its build unit's pi password and authorized_keys; keep this unit's own
+    channel.info('Carrying over login credentials...')
+    active_shadow = subprocess.run(['sudo', 'cat', '/etc/shadow'], capture_output=True, text=True, check=True).stdout
+    pi_entry = re.search(r'^pi:.*$', active_shadow, flags=re.MULTILINE)
+    target_shadow = subprocess.run(['sudo', 'cat', '/data/tmpmnt/etc/shadow'], capture_output=True, text=True, check=True).stdout
+    if pi_entry is None or not re.search(r'^pi:', target_shadow, flags=re.MULTILINE):
+      raise RuntimeError('pi user missing from /etc/shadow on the active or target slot')
+    pi_line = pi_entry.group(0)
+    target_shadow = re.sub(r'^pi:.*$', lambda _: pi_line, target_shadow, flags=re.MULTILINE)
+    subprocess.run(['sudo', 'tee', '/data/tmpmnt/etc/shadow'], input=target_shadow, text=True, stdout=subprocess.DEVNULL, check=True)
+
+    target_keys = '/data/tmpmnt/home/pi/.ssh/authorized_keys'
+    if os.path.isfile('/home/pi/.ssh/authorized_keys'):
+      subprocess.run(['sudo', 'install', '-d', '-m', '700', '-o', 'pi', '-g', 'pi', os.path.dirname(target_keys)], check=True)
+      subprocess.run(['sudo', 'install', '-m', '600', '-o', 'pi', '-g', 'pi', '/home/pi/.ssh/authorized_keys', target_keys], check=True)
+    else:
+      subprocess.run(['sudo', 'rm', '-f', target_keys], check=True)
+
     channel.info('Applying persist-logs preference...')
     set_persist_logs()
 
