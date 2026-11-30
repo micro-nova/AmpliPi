@@ -53,6 +53,10 @@ logger.setLevel(logging.DEBUG)
 sh = logging.StreamHandler(sys.stdout)
 logger.addHandler(sh)
 
+# These stream types advertise their name to other devices on the network (AirPlay, Spotify Connect, LMS and DLNA),
+# so a second stream of the same type with the same name can't advertise itself and never shows up
+ADVERTISED_STREAM_TYPES = {'airplay', 'spotify', 'lms', 'dlna'}
+
 
 @wrapt.decorator
 def save_on_success(wrapped, instance: 'Api', args, kwargs):
@@ -1056,12 +1060,25 @@ class Api:
       return stream.id + 1
     return 1000
 
+  def _find_advertised_name_conflict(self, stype: str, name: Optional[str], exclude_sid: Optional[int] = None) -> Optional[int]:
+    """ Find another stream of the same advertised type that already uses @name, returns its id if found """
+    if stype == 'shairport':  # handle older configs
+      stype = 'airplay'
+    if stype not in ADVERTISED_STREAM_TYPES or name is None:
+      return None
+    for sid, stream in self.streams.items():
+      if sid != exclude_sid and stream.stype == stype and stream.name.strip().lower() == name.strip().lower():
+        return sid
+    return None
+
   def create_stream(self, data: models.Stream, internal=False) -> models.Stream:
     """ Create a new stream """
     try:
       if not internal and data.type == 'rca':
         raise Exception(
           f'Unable to create protected RCA stream, the RCA streams for each RCA input {defaults.RCAs} already exist')
+      if self._find_advertised_name_conflict(data.type, data.name) is not None:
+        raise InvalidStreamField('name', f"another stream of this type is already named '{data.name}'")
       # Make a new stream and add it to streams
       stream = amplipi.streams.build_stream(data, mock=self._mock_streams)
       sid = self._new_stream_id()
@@ -1094,6 +1111,11 @@ class Api:
       stream = self.streams[sid]
     except Exception as exc:
       return ApiResponse.error('Unable to get stream {}: {}'.format(sid, exc))
+    # only check renames, so streams loaded from an older config that already share a name can still be edited
+    renamed = update.name is not None and update.name != stream.name
+    if renamed and self._find_advertised_name_conflict(stream.stype, update.name, exclude_sid=sid) is not None:
+      name_err = InvalidStreamField('name', f"another stream of this type is already named '{update.name}'")
+      return ApiResponse.fieldError(name_err.field, name_err.msg)
     try:
       changes = update.dict(exclude_none=True)
       stream.reconfig(**changes)
