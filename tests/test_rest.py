@@ -150,6 +150,12 @@ def find(elements: List, eid: int):
   return None
 
 
+def stream_name_taken(client, stype: str, name: str) -> bool:
+  """ Check if a stream of type @stype is already named @name (ignoring case) """
+  stypes = {'airplay', 'shairport'} if stype == 'airplay' else {stype}
+  return any(s['type'] in stypes and s['name'].lower() == name.lower() for s in status_copy(client)['streams'])
+
+
 @pytest.fixture(params=[base_config_copy(), base_config_no_presets(), base_config_no_groups(), base_config_no_streams(), base_config_vol_db()])
 def client(request):
   """ AmpliPi instance with mocked ctrl and streams """
@@ -875,9 +881,10 @@ def internetradio_logos():
 def test_create_airplay(client, name, valid):
   """ Try creating a AirPlay stream """
   m_and_k = {'name': name, 'type': 'airplay'}
+  name_taken = stream_name_taken(client, 'airplay', name)
   rv = client.post('/api/stream', json=m_and_k)
   # check that the stream has an id added to it and that all of the fields are still there
-  if valid:
+  if valid and not name_taken:
     assert rv.status_code == HTTPStatus.OK
     jrv = rv.json()
     assert 'id' in jrv
@@ -913,9 +920,10 @@ def test_create_pandora(client, user, valid):
 def test_create_spotify(client, name, valid):
   """ Try creating a Spotify stream """
   m_and_k = {'name': name, 'type': 'spotify'}
+  name_taken = stream_name_taken(client, 'spotify', name)
   rv = client.post('/api/stream', json=m_and_k)
   # check that the stream has an id added to it and that all of the fields are still there
-  if valid:
+  if valid and not name_taken:
     assert rv.status_code == HTTPStatus.OK
     jrv = rv.json()
     assert 'id' in jrv
@@ -942,6 +950,71 @@ def test_create_internetradio(client, url, valid_url, logo, valid_logo):
       assert jrv[k] == v
   else:
     assert rv.status_code == HTTPStatus.BAD_REQUEST
+
+
+@pytest.mark.parametrize('stype', ['airplay', 'spotify', 'lms', 'dlna'])
+def test_create_stream_duplicate_name(client, stype):
+  """ Streams that advertise their name on the network can't share a name with another stream of the same type """
+  rv = client.post('/api/stream', json={'name': 'Living Room', 'type': stype})
+  assert rv.status_code == HTTPStatus.OK
+  first = rv.json()
+  for name in ['Living Room', 'living room', ' Living Room ']:
+    rv = client.post('/api/stream', json={'name': name, 'type': stype})
+    assert rv.status_code == HTTPStatus.BAD_REQUEST
+    assert rv.json()['detail']['field'] == 'name'
+  streams = [s for s in status_copy(client)['streams'] if s['name'].strip().lower() == 'living room']
+  assert [s['id'] for s in streams] == [first['id']]
+  # a stream of a different type is advertised separately, so it can reuse the name
+  other_type = 'spotify' if stype == 'airplay' else 'airplay'
+  rv = client.post('/api/stream', json={'name': 'Living Room', 'type': other_type})
+  assert rv.status_code == HTTPStatus.OK
+
+
+def test_create_internetradio_duplicate_name(client):
+  """ Streams that don't advertise their name can still share one """
+  m_and_k = {'name': 'Beatles Radio', 'type': 'internetradio', 'url': 'http://ice6.somafm.com/groovesalad-32-aac'}
+  for _ in range(2):
+    rv = client.post('/api/stream', json=m_and_k)
+    assert rv.status_code == HTTPStatus.OK
+
+
+@pytest.mark.parametrize('stype', ['airplay', 'spotify', 'lms', 'dlna'])
+def test_patch_stream_duplicate_name(client, stype):
+  """ Renaming a stream to the name of another stream of the same type should fail """
+  rv = client.post('/api/stream', json={'name': 'Kitchen', 'type': stype})
+  assert rv.status_code == HTTPStatus.OK
+  rv = client.post('/api/stream', json={'name': 'Patio', 'type': stype})
+  assert rv.status_code == HTTPStatus.OK
+  sid = rv.json()['id']
+  rv = client.patch(f'/api/streams/{sid}', json={'name': 'KITCHEN'})
+  assert rv.status_code == HTTPStatus.BAD_REQUEST
+  assert rv.json()['detail']['field'] == 'name'
+  assert find(status_copy(client)['streams'], sid)['name'] == 'Patio'
+  # resending a stream's own name, as the stream settings page does, is fine
+  rv = client.patch(f'/api/streams/{sid}', json={'name': 'Patio', 'disabled': True})
+  assert rv.status_code == HTTPStatus.OK
+  rv = client.patch(f'/api/streams/{sid}', json={'name': 'Back Patio'})
+  assert rv.status_code == HTTPStatus.OK
+  assert find(rv.json()['streams'], sid)['name'] == 'Back Patio'
+
+
+def test_patch_stream_duplicate_name_old_config():
+  """ Streams from an older config that already share a name can still be edited and renamed """
+  cfg = base_config_copy()
+  cfg['streams'] += [
+    {"id": 1010, "name": "Den", "type": "airplay", "ap2": False},
+    {"id": 1011, "name": "Den", "type": "airplay", "ap2": False},
+  ]
+  config_dir = tempfile.mkdtemp()
+  config_file = os.path.join(config_dir, 'house.json')
+  with open(config_file, 'w', encoding='utf') as cfg_file:
+    cfg_file.write(json.dumps(cfg))
+  client = TestClient(amplipi.app.create_app(mock_ctrl=True, mock_streams=True, config_file=config_file, delay_saves=False))
+  rv = client.patch('/api/streams/1011', json={'name': 'Den', 'ap2': True})
+  assert rv.status_code == HTTPStatus.OK
+  rv = client.patch('/api/streams/1011', json={'name': 'Upstairs Den'})
+  assert rv.status_code == HTTPStatus.OK
+  assert find(rv.json()['streams'], 1011)['name'] == 'Upstairs Den'
 
 # /streams/{streamId} get-stream
 
