@@ -1,0 +1,6 @@
+# Triggers a hardware re-check in amplipi.service any time a USB device is physically added or
+# removed, so a newly-plugged bluetooth/RTL-SDR dongle becomes usable without a full service
+# restart (amplipi/asgi.py's SIGUSR1 handler). Matches on usb_device, not individual interfaces,
+# so one composite device only fires this once. `--no-block` keeps udev's own processing from
+# waiting on the reload.
+ACTION=="add|remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", RUN+="/usr/bin/systemctl --no-block reload amplipi.service"

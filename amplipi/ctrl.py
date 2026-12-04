@@ -350,33 +350,7 @@ class Api:
           failed_streams.append(stream.id)
     self.sync_stream_info()  # need to update the status with the new streams
 
-    # add/remove dynamic bluetooth stream
-    bt_streams = [sid for sid, stream in self.streams.items() if isinstance(stream, amplipi.streams.Bluetooth)]
-    if amplipi.streams.Bluetooth.is_hw_available() and not self._mock_hw:
-      logger.info('bluetooth dongle available')
-      # make sure one stream is available
-      if len(bt_streams) == 0:
-        logger.info('no bt streams present. creating one')
-        self.create_stream(models.Stream(type='bluetooth', name='Bluetooth'), internal=True)
-      elif len(bt_streams) > 1:
-        logger.info('bt streams present. removing all but one')
-        for s in bt_streams[1:]:
-          self.delete_stream(s, internal=True)
-    else:
-      logger.info('bluetooth dongle unavailable')
-      if len(bt_streams) > 0:
-        logger.info('bt streams present. removing all')
-        for s in bt_streams:
-          self.delete_stream(s, internal=True)
-
-    # enable/disable any FMRadio streams, depending on hw availability
-    fm_streams = [stream for sid, stream in self.streams.items() if isinstance(stream, amplipi.streams.FMRadio)]
-    fm_disabled = not amplipi.streams.FMRadio.is_hw_available()
-    if fm_disabled:
-      logger.warning('fm radio dongle unavailable')
-    for fm_stream in fm_streams:
-      logger.info(f"setting FM stream {fm_stream.name} to disabled={fm_disabled} based on hw availability")
-      fm_stream.disabled = fm_disabled
+    self.refresh_hw_streams()
     self.sync_stream_info()  # update stream status with potentially updated streams
 
     # configure all sources so that they are in a known state
@@ -555,6 +529,49 @@ class Api:
     self.status.info.latest_release = self._latest_release_cache.get(throttled)
     self.status.info.access_key = auth.get_access_key("admin") if auth.user_access_key_set("admin") else ""
     self.status.info.global_alerts = utils.load_alerts()
+
+  def refresh_hw_streams(self) -> None:
+    """(Re-)detect optional USB hardware (bluetooth dongle, RTL-SDR) and update the dynamic
+    bluetooth stream / FMRadio.disabled, plus stream_types_available, to match. Called once at
+    startup and again any time a USB hotplug event fires (see amplipi.asgi's SIGUSR1 handler) -
+    skips re-probing a hardware type that's currently connected/in use, so a hotplug event
+    elsewhere (e.g. a flash drive) can't interrupt an active bluetooth/FM radio stream."""
+    # add/remove dynamic bluetooth stream
+    bt_streams = [sid for sid, stream in self.streams.items() if isinstance(stream, amplipi.streams.Bluetooth)]
+    bt_in_use = any(self.streams[sid].is_connected() for sid in bt_streams)
+    if bt_in_use:
+      logger.info('bluetooth stream currently connected - skipping hw re-check')
+    elif amplipi.streams.Bluetooth.is_hw_available() and not self._mock_hw:
+      logger.info('bluetooth dongle available')
+      # make sure one stream is available
+      if len(bt_streams) == 0:
+        logger.info('no bt streams present. creating one')
+        self.create_stream(models.Stream(type='bluetooth', name='Bluetooth'), internal=True)
+      elif len(bt_streams) > 1:
+        logger.info('bt streams present. removing all but one')
+        for s in bt_streams[1:]:
+          self.delete_stream(s, internal=True)
+    else:
+      logger.info('bluetooth dongle unavailable')
+      if len(bt_streams) > 0:
+        logger.info('bt streams present. removing all')
+        for s in bt_streams:
+          self.delete_stream(s, internal=True)
+
+    # enable/disable any FMRadio streams, depending on hw availability
+    fm_streams = [stream for sid, stream in self.streams.items() if isinstance(stream, amplipi.streams.FMRadio)]
+    fm_in_use = any(stream.is_connected() for stream in fm_streams)
+    if fm_in_use:
+      logger.info('FM radio stream currently connected - skipping hw re-check')
+    else:
+      fm_disabled = not amplipi.streams.FMRadio.is_hw_available()
+      if fm_disabled:
+        logger.warning('fm radio dongle unavailable')
+      for fm_stream in fm_streams:
+        logger.info(f"setting FM stream {fm_stream.name} to disabled={fm_disabled} based on hw availability")
+        fm_stream.disabled = fm_disabled
+
+    self.status.info.stream_types_available = amplipi.streams.stream_types_available()
 
   def sync_stream_info(self) -> None:
     """Synchronize the stream list to the stream status"""
@@ -852,15 +869,16 @@ class Api:
               vol, vol_f, vol_f_delta, vol_min, or vol_max.
           """
           # Field precedence: vol (db) > vol_delta > vol (float)
-          # vol (db) is first in precedence yet last in the stack to cover the default case of no volume change
+          # vol (db) is first in precedence yet last in the stack to cover the default case of a None volume change, but when it does have a value it overrides the other options
           if update.vol_delta_f is not None and update.vol is None:
             true_vol_f = zone.vol_f + zone.vol_f_overflow
             expected_vol_total = update.vol_delta_f + true_vol_f
             vol_f_new = utils.clamp(expected_vol_total, models.MIN_VOL_F, models.MAX_VOL_F)
 
             vol_db = utils.vol_float_to_db(vol_f_new, zone.vol_min, zone.vol_max)
-            zone.vol_f_overflow = 0 if models.MIN_VOL_F < expected_vol_total and expected_vol_total < models.MAX_VOL_F \
-              else utils.clamp((expected_vol_total - vol_f_new), models.MIN_VOL_F_OVERFLOW, models.MAX_VOL_F_OVERFLOW)
+            zone.vol_f_overflow = (
+                0 if models.MIN_VOL_F < expected_vol_total and expected_vol_total < models.MAX_VOL_F
+                else utils.clamp((expected_vol_total - vol_f_new), models.MIN_VOL_F_OVERFLOW, models.MAX_VOL_F_OVERFLOW))
             # Clamp the remaining delta to be between -1 and 1
 
           elif update.vol_f is not None and update.vol is None:

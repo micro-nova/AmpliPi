@@ -1,0 +1,11 @@
+[Unit]
+Description=Grow the active root filesystem to fill its full partition (no-op if already full)
+Before=amplipi.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/amplipi-grow-root.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,12 +1,17 @@
-from typing import ClassVar, Optional
+from typing import ClassVar, List, Optional
 from amplipi import models, utils
 from .base_streams import PersistentStream, InvalidStreamField, logger
 from amplipi.mpris import MPRIS
+from zeroconf import IPVersion, Zeroconf, ServiceBrowser, ServiceListener
+import ipaddress
 import subprocess
 import shutil
+import threading
 import time
 import os
 import io
+
+_DACP_SERVICE_TYPES = ['_dacp._tcp.local.', '_touch-able._tcp.local.']
 
 
 def write_sp_config_file(filename, config):
@@ -22,6 +27,60 @@ def write_sp_config_file(filename, config):
       cfg_file.write('};\n')
 
 
+def _normalize_ip(ip: str) -> str:
+  """ Collapses an IPv4-mapped IPv6 address (::ffff:a.b.c.d) to its plain IPv4 form, since a
+  dual-stack listener can report an IPv4 peer either way """
+  try:
+    addr = ipaddress.ip_address(ip)
+  except ValueError:
+    return ip
+  return str(addr.ipv4_mapped) if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped else str(addr)
+
+
+def _rtsp_peer_ip(port: int) -> Optional[str]:
+  """ IP of the client with an established RTSP connection to @port, if any """
+  try:
+    result = subprocess.run(['ss', '-H', '-tn', 'state', 'established', f'( sport = :{port} )'],
+                            stdout=subprocess.PIPE, text=True, check=False, timeout=2)
+  except Exception:
+    return None
+  for line in result.stdout.splitlines():
+    fields = line.split()
+    # ss drops the State column entirely when filtered with "state established" - fields are
+    # RecvQ, SendQ, Local, Peer, so Peer is index 3, not the 4 you'd expect with State present.
+    if len(fields) >= 4:
+      peer = fields[3]
+      # IPv6 peers are bracketed ("[addr%scope]:port") since the address itself contains colons
+      ip = peer[1:peer.index(']')].split('%', 1)[0] if peer.startswith('[') else peer.rsplit(':', 1)[0]
+      return _normalize_ip(ip)
+  return None
+
+
+def _dacp_reachable(client_ip: str, timeout: float = 2.0) -> bool:
+  """ Whether @client_ip advertises a DACP remote-control service reachable over mDNS """
+  found = threading.Event()
+
+  class _Listener(ServiceListener):
+    def add_service(self, zc, type_, name):
+      info = zc.get_service_info(type_, name)
+      if info and client_ip in info.parsed_addresses(IPVersion.All):
+        found.set()
+
+    def update_service(self, zc, type_, name):
+      pass
+
+    def remove_service(self, zc, type_, name):
+      pass
+
+  zc = Zeroconf(ip_version=IPVersion.All)
+  try:
+    ServiceBrowser(zc, _DACP_SERVICE_TYPES, _Listener())
+    found.wait(timeout)
+  finally:
+    zc.close()
+  return found.is_set()
+
+
 class AirPlay(PersistentStream):
   """ An AirPlay Stream """
 
@@ -32,12 +91,8 @@ class AirPlay(PersistentStream):
     self.mpris: Optional[MPRIS] = None
     self.ap2 = ap2
     self.ap2_exists = False
-    self.supported_cmds = [
-      'play',
-      'pause',
-      'next',
-      'prev'
-    ]
+    self.supported_cmds: List[str] = []
+    self._remote_control_check_started = False
     self.STATE_TIMEOUT = 300  # seconds
     self._connect_time = 0.0
     self._coverart_dir = ''
@@ -63,9 +118,11 @@ class AirPlay(PersistentStream):
     """
 
     # if stream is airplay2 check for other airplay2s and error if found
-    # pgrep has it's own process that will include the process name so we sub 1 from the results
     if self.ap2:
-      if len(os.popen("pgrep -f shairport-sync-ap2").read().strip().splitlines()) - 1 > 0:
+      # anchored to the exact binary path, a bare pattern can match unrelated processes
+      ap2_path = f"{utils.get_folder('streams')}/shairport-sync-ap2"
+      result = subprocess.run(['pgrep', '-f', f'^{ap2_path} '], stdout=subprocess.PIPE, text=True, check=False)
+      if result.stdout.strip():
         self.ap2_exists = True
         # TODO: we need a better way of showing errors to user
         logger.info(f'Another Airplay 2 stream is already in use, unable to start {self.name}, mocking connection')
@@ -81,15 +138,20 @@ class AirPlay(PersistentStream):
 
     logger.info("setting up config")
 
+    mpris_tag = f'vsrc{vsrc}'
     config = {
       'general': {
         'name': self.name,
         'port': 5100 + 100 * vsrc,  # Listen for service requests on this port
         'udp_port_base': 6101 + 100 * vsrc,  # start allocating UDP ports from this port number when needed
-        'drift': 2000,  # allow this number of frames of drift away from exact synchronisation before attempting to correct it
-        'resync_threshold': 0,  # a synchronisation error greater than this will cause resynchronisation; 0 disables it
-        'log_verbosity': 0,  # "0" means no debug verbosity, "3" is most verbose.
+        'drift_tolerance_in_seconds': 0.045,  # allowed drift from exact synchronisation before correcting it
+        'resync_threshold_in_seconds': 0.0,  # a synchronisation error greater than this will cause resynchronisation; 0 disables it
         'mpris_service_bus': 'Session',
+        # A fixed per-source MPRIS name, so concurrent instances can't race for the default one
+        'dbus_nametag': mpris_tag,
+      },
+      'diagnostics': {
+        'log_verbosity': 0,  # "0" means no debug verbosity, "3" is most verbose.
       },
       'metadata': {
         'enabled': 'yes',
@@ -99,7 +161,7 @@ class AirPlay(PersistentStream):
       'alsa': {
         'output_device': utils.virtual_output_device(vsrc),  # alsa output device
         # If set too small, buffer underflow occurs on low-powered machines. Too long and the response times with software mixer become annoying.
-        'audio_backend_buffer_desired_length': 11025
+        'audio_backend_buffer_desired_length_in_seconds': 0.25
       },
     }
 
@@ -118,19 +180,42 @@ class AirPlay(PersistentStream):
 
     self.proc = subprocess.Popen(args=shairport_args, stdin=subprocess.PIPE,
                                  stdout=self._log_file, stderr=self._log_file)
+    # AirPlay 2 sends commands over the session's own event channel, so it always has them.
+    # Classic AirPlay needs the client's DACP service, which a new client may lack even if the
+    # last one had it; that's checked lazily from info() once real playback shows up.
+    self.supported_cmds = ['play', 'pause', 'next', 'prev'] if self.ap2 else []
+    self._remote_control_check_started = self.ap2
 
     try:
-      mpris_name = 'ShairportSync'
-      # If there are multiple shairport-sync processes, add the pid to the mpris name
-      # shairport sync only adds the pid to the mpris name if it cannot use the default name
-      if len(os.popen("pgrep shairport-sync").read().strip().splitlines()) > 1:
-        mpris_name += f".i{self.proc.pid}"
-      self.mpris = MPRIS(mpris_name, f'{src_config_folder}/metadata.txt')
+      self.mpris = MPRIS(f'ShairportSync.{mpris_tag}', f'{src_config_folder}/metadata.txt')
     except Exception as exc:
       logger.exception(f'Error starting airplay MPRIS reader: {exc}')
 
+  def _detect_remote_control_support(self, rtsp_port: int, proc: subprocess.Popen):
+    """ Updates supported_cmds once the client's DACP reachability is known.
+    @proc guards against a stale result landing after a fast reconnect. """
+    client_ip = None
+    for _ in range(10):
+      client_ip = _rtsp_peer_ip(rtsp_port)
+      if client_ip or proc.poll() is not None:
+        break
+      time.sleep(0.5)
+
+    supported = client_ip is not None and _dacp_reachable(client_ip)
+    if self.proc is proc:
+      self.supported_cmds = ['play', 'pause', 'next', 'prev'] if supported else []
+      logger.info(f"AirPlay remote control {'available' if supported else 'unavailable'} "
+                  f"for {self.name} (client {client_ip})")
+
   def _deactivate(self):
     if 'mpris' in self.__dir__() and self.mpris:
+      # When airplay disconnects, a phone will just output audio from it's own speakers at whatever volume it was set to for the airplay session
+      # This can be annoying if you prefer to use the amplipi-side volume slider and so keep your phone volume maxxed out
+      try:
+        self.mpris.set_volume(0.0)
+        time.sleep(0.3)
+      except Exception as e:
+        logger.info(f'Could not zero AirPlay client volume before disconnect: {e}')
       self.mpris.close()
     self.mpris = None
     if self._is_running():
@@ -183,6 +268,12 @@ class AirPlay(PersistentStream):
           source.state = 'stopped'
 
       if source.state != 'stopped':
+        vsrc = self.vsrc
+        if not self._remote_control_check_started and vsrc is not None:
+          self._remote_control_check_started = True
+          threading.Thread(target=self._detect_remote_control_support,
+                           args=(5100 + 100 * vsrc, self.proc), daemon=True).start()
+
         source.artist = md.artist
         source.track = md.title
         source.album = md.album
