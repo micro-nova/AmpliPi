@@ -377,16 +377,20 @@ _os_deps: Dict[str, Dict[str, Any]] = {
     # streams
     # TODO: can stream dependencies be aggregated from the streams themselves?
     'airplay': {
-        # libplist-2.0-4: required by the prebuilt shairport-sync-ap2 binary, not shairport-sync itself.
-        'apt': ['shairport-sync', 'libplist-2.0-4'],
+        # The prebuilt binaries in bin/ link libraries the Debian shairport-sync package doesn't pull in.
+        'apt': ['shairport-sync', 'libplist-2.0-4', 'libsodium23', 'libgcrypt20',
+                'libavcodec61', 'libavformat61', 'libavutil59', 'libswresample5'],
         'copy': [{'from': 'bin/ARCH/shairport-sync-ap2', 'to': 'streams/shairport-sync-ap2'},
                  {'from': 'bin/ARCH/shairport-sync', 'to': 'streams/shairport-sync'}],
+        # nqptp must use the same shared memory interface (SMI) as the bundled shairport-sync-ap2,
+        # or AirPlay 2 exits at startup. Bump this together with that binary (see generate_bins.bash).
         'script': [
             'sudo loginctl enable-linger pi',
             'set -e',
-            'if which nqptp  > /dev/null; then exit 0; fi',
+            'NQPTP_VERSION=1.2.9',
+            'if nqptp -V 2>/dev/null | grep -q "Version: ${NQPTP_VERSION}\\."; then exit 0; fi',
             'pushd $(mktemp --directory)',
-            'git clone https://github.com/mikebrady/nqptp.git',
+            'git clone --branch $NQPTP_VERSION --depth 1 https://github.com/mikebrady/nqptp.git',
             'pushd nqptp',
             'autoreconf -fi',
             './configure --with-systemd-startup',

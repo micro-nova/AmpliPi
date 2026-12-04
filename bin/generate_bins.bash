@@ -57,7 +57,8 @@ function build {
   # install a bunch of packages required by shaairport-sync with airplay2 support
   sudo apt install --no-install-recommends xmltoman automake libtool \
     libpopt-dev libconfig-dev libasound2-dev avahi-daemon libavahi-client-dev libssl-dev libsoxr-dev \
-    libplist-dev libsodium-dev libavutil-dev libavcodec-dev libavformat-dev uuid-dev xxd libgcrypt-dev
+    libplist-dev libsodium-dev libavutil-dev libavcodec-dev libavformat-dev libswresample-dev uuid-dev xxd libgcrypt-dev \
+    libglib2.0-dev systemd-dev
 
   pushd $(mktemp --directory)
     # build shairport-sync-metadata-reader
@@ -69,10 +70,11 @@ function build {
     cd ..
 
     # build shairport-sync with airplay2 support
-    git clone https://github.com/mikebrady/shairport-sync.git
+    # keep the nqptp pin in scripts/configure.py on the same SMI version as this release
+    git clone --branch 5.6.3 --depth 1 https://github.com/mikebrady/shairport-sync.git
     cd shairport-sync
     autoreconf -if
-    ./configure --sysconfdir=/etc --with-alsa --with-soxr --with-avahi --with-ssl=openssl --with-systemd --with-airplay-2 --with-metadata --with-mpris-interface
+    ./configure --sysconfdir=/etc --with-alsa --with-soxr --with-avahi --with-ssl=openssl --with-airplay-2 --with-metadata --with-mpris-interface
     make
 
     # copy the generated bins to a common directory
@@ -84,7 +86,7 @@ function build {
     # clean then build shairport-sync without airplay2 support
     cd ../shairport-sync
     make clean
-    ./configure --sysconfdir=/etc --with-alsa --with-soxr --with-avahi --with-ssl=openssl --with-systemd --with-metadata --with-mpris-interface
+    ./configure --sysconfdir=/etc --with-alsa --with-soxr --with-avahi --with-ssl=openssl --with-ffmpeg --with-metadata --with-mpris-interface
     make
 
     # copy the generated bins to a common directory
