@@ -97,7 +97,8 @@ class MPRISMetadataReader:
 
           metadata['connected'] = True
 
-          self.last_sent = metadata
+          # a copy, since `metadata` is mutated in place on the next update
+          self.last_sent = dict(metadata)
 
           with open(self.metadata_path, 'w', encoding='utf-8') as metadata_file:
             json.dump(metadata, metadata_file)

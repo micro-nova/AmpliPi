@@ -213,8 +213,8 @@ _os_deps: Dict[str, Dict[str, Any]] = {
         'apt': ['shairport-sync'],
         'copy': [{'from': 'bin/ARCH/shairport-sync-ap2', 'to': 'streams/shairport-sync-ap2'},
                  {'from': 'bin/ARCH/shairport-sync', 'to': 'streams/shairport-sync'}],
-        # nqptp must speak the same shared memory interface (SMI) as the bundled shairport-sync-ap2
-        # (4.1.1, SMI 8), otherwise AirPlay 2 connects but plays only silence. nqptp's master and every
+        # nqptp must use the same shared memory interface (SMI) as the bundled shairport-sync-ap2
+        # (4.1.1, SMI 8), otherwise AirPlay 2 connects but doesn't output audio. nqptp's master and every
         # release tag are on a different SMI, so pin the last commit before nqptp started requiring
         # play-state (B/E/P) messages that shairport-sync 4.1.1 never sends.
         # Bump this whenever the shairport-sync-ap2 binary is updated.

@@ -190,7 +190,7 @@ class AirPlay(PersistentStream):
         source.artist = md.artist
         source.track = md.title
         source.album = md.album
-        source.supported_cmds = list(self.supported_cmds)
+        source.supported_cmds = self._available_cmds()
 
         if md.title != '':
           # if there is a title, attempt to get coverart
@@ -205,9 +205,13 @@ class AirPlay(PersistentStream):
 
     return source
 
+  def _available_cmds(self):
+    """ Current iOS only accepts remote commands over AirPlay 1 (DACP) with the bundled shairport-sync """
+    return [] if self.ap2 else list(self.supported_cmds)
+
   def send_cmd(self, cmd):
     try:
-      if cmd in self.supported_cmds:
+      if cmd in self._available_cmds():
         if cmd == 'play':
           self.mpris.play_pause()
         elif cmd == 'pause':

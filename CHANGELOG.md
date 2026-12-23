@@ -10,6 +10,8 @@
   * Disabled USB autosuspend for the CM6206 USB audio device
   * Fixed silent AirPlay 2 by pinning nqptp to a version compatible with the bundled shairport-sync-ap2; existing installs with a mismatched nqptp are rebuilt
   * Fixed AirPlay 2 streams sometimes refusing to start ("Another Airplay 2 stream is already in use") when an unrelated process mentioned shairport-sync-ap2
+  * Temporarily removed Airplay2's play/pause/skip commands due to shairport's instability on raspbian buster
+  * Fixed paused AirPlay streams showing as stopped and losing their track info
 * Web App
   * Add warning for older versions of the webapp running on newer backends
   * Solve bug relating to single-zone groups
