@@ -95,11 +95,21 @@ def validate_logging_ini():
   subprocess.run(['sudo', 'mv', tmp, ini], check=True)
 
 
+JOURNALD_KEYS = ('Storage', 'SyncIntervalSec', 'SystemMaxUse', 'RuntimeMaxUse', 'ForwardToConsole', 'ForwardToWall')
+
+
+def journald_configparser() -> configparser.ConfigParser:
+  """ ConfigParser that preserves key case, which journald requires """
+  conf = configparser.ConfigParser(strict=False, allow_no_value=True)
+  conf.optionxform = str  # type: ignore[assignment]
+  return conf
+
+
 def validate_journald_conf():
   """Fallback in case the config file or any individual header doesn't exist, set to default settings"""
   tmp = '/tmp/journald.conf.tmp'
   conf = '/etc/systemd/journald.conf'
-  confparse = configparser.ConfigParser(strict=False, allow_no_value=True)
+  confparse = journald_configparser()
 
   with open(tmp, "+w", encoding="utf-8") as file:
     if os.path.exists(conf):
@@ -109,6 +119,12 @@ def validate_journald_conf():
 
     if not confparse.has_section("Journal"):
       confparse.add_section("Journal")
+
+    # older versions wrote these lowercased
+    for key in JOURNALD_KEYS:
+      if not confparse.has_option("Journal", key) and confparse.has_option("Journal", key.lower()):
+        confparse.set("Journal", key, confparse.get("Journal", key.lower()))
+        confparse.remove_option("Journal", key.lower())
 
     if not confparse.has_option("Journal", "Storage") or confparse.get("Journal", "Storage") not in ("volatile", "persistent"):
       # While volatile is the system's default, having that value either not exist or be invalid points to there being a system error that caused it to get that way
@@ -177,7 +193,7 @@ def get_log_persist_state():
   Note that returning false doesn't necessarily mean that logs are set to volatile, and could just mean that the config file is missing the line being read
   """
   validate_journald_conf()
-  journalconf = configparser.ConfigParser(strict=False, allow_no_value=True)
+  journalconf = journald_configparser()
   journalconf.read('/etc/systemd/journald.conf')
 
   validate_logging_ini()
@@ -203,7 +219,7 @@ def toggle_persist_logs(data: Persist_Logs):
     if state.persist_logs != data.persist_logs:
       journalconf = '/etc/systemd/journald.conf'
       journaltmp = '/tmp/journald.conf.tmp'
-      journal = configparser.ConfigParser(strict=False, allow_no_value=True)
+      journal = journald_configparser()
       journal.read(journalconf)
 
       if not journal.has_section("Journal"):

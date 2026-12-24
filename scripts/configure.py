@@ -135,6 +135,12 @@ _os_deps: Dict[str, Dict[str, Any]] = {
 
             'echo "If first deploy, reconfiguring journald to only log to RAM"',
             r'[ ! -d /var/log/journal ] && echo -e "[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\nForwardToConsole=no\nForwardToWall=no\n" | sudo tee /etc/systemd/journald.conf',
+            # older updaters wrote journald.conf keys lowercased
+            r'sudo sed -i -E "s/^storage *=/Storage =/; s/^syncintervalsec *=/SyncIntervalSec =/; s/^systemmaxuse *=/SystemMaxUse =/; '
+            r's/^runtimemaxuse *=/RuntimeMaxUse =/; s/^forwardtoconsole *=/ForwardToConsole =/; s/^forwardtowall *=/ForwardToWall =/" /etc/systemd/journald.conf',
+            # buster's gatewayd only serves the system journal
+            'sudo mkdir -p /etc/systemd/journald.conf.d',
+            r'echo -e "[Journal]\nSplitMode=none" | sudo tee /etc/systemd/journald.conf.d/amplipi.conf',
             'sudo systemctl enable systemd-journald.service',
             'sudo systemctl restart systemd-journald.service',
 

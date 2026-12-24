@@ -10,6 +10,14 @@ import configparser
 import requests
 import subprocess
 
+
+def journald_configparser() -> configparser.ConfigParser:
+  """ ConfigParser that preserves key case, which journald requires """
+  conf = configparser.ConfigParser(strict=False, allow_no_value=True)
+  conf.optionxform = str  # type: ignore[assignment]
+  return conf
+
+
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 sh = logging.StreamHandler(sys.stdout)
@@ -37,7 +45,7 @@ if api_read_failure:
   try:
     # If the api is inaccessible, assume it is down for whatever reason and extrapolate that there is no race condition to reading it directly
     # This section is a copy of the /settings/persist_logs GET in asgi.py
-    journalconf = configparser.ConfigParser(strict=False, allow_no_value=True)
+    journalconf = journald_configparser()
     journalconf.read('/etc/systemd/journald.conf')
 
     logconf = configparser.ConfigParser(strict=False, allow_no_value=True)
@@ -93,7 +101,7 @@ if state_persist and state_delay is not None:
     try:
       conf = '/etc/systemd/journald.conf'
       tmp = '/tmp/journald.conf.tmp'
-      journal = configparser.ConfigParser(strict=False, allow_no_value=True)
+      journal = journald_configparser()
       journal.read(conf)
 
       if not journal.has_section("Journal"):
